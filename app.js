@@ -37,14 +37,20 @@
   let hostConn = null;        // guest -> host connection
   const guestConns = {};      // host: pid -> conn
 
+  let roomSize = 6;
+  $("size-row").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-size]"); if (!b) return;
+    roomSize = parseInt(b.dataset.size, 10) || 6;
+    document.querySelectorAll("#size-row .mood").forEach((m) => m.classList.toggle("active", m.dataset.size === b.dataset.size));
+  });
   function newCode() {
     const A = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     let s = ""; for (let i = 0; i < 6; i++) s += A[Math.floor(Math.random() * A.length)];
     return s;
   }
-  function blankRoom(hostPid, hostName, md) {
+  function blankRoom(hostPid, hostName, md, max) {
     return {
-      host: hostPid, mood: md, status: "lobby",
+      host: hostPid, mood: md, status: "lobby", max: max || MAX_PLAYERS,
       players: { [hostPid]: { name: hostName, score: 0 } },
       turnOrder: [hostPid], turn: 0, round: 1, current: null,
       customs: { truth: [], dare: [] }, lastText: "", winner: null,
@@ -151,7 +157,7 @@
       if (msg.t === "join") {
         const pid = msg.pid;
         if (R.players[pid]) { guestConns[pid] = conn; conn.send({ t: "state", room: R }); return; }
-        if (playersList().length >= MAX_PLAYERS) { conn.send({ t: "full" }); return; }
+        if (playersList().length >= (R.max || MAX_PLAYERS)) { conn.send({ t: "full" }); return; }
         R.players[pid] = { name: String(msg.name || "খেলোয়াড়").slice(0, 20), score: 0 };
         R.turnOrder.push(pid);
         guestConns[pid] = conn;
@@ -176,7 +182,7 @@
     $("home-error").textContent = "";
     code = newCode();
     isHost = true;
-    R = blankRoom(me.pid, name, mood);
+    R = blankRoom(me.pid, name, mood, roomSize);
     show("lobby"); render();
     try {
       peer = makePeer("todgame-" + code);
@@ -203,7 +209,7 @@
         hostConn.on("data", (msg) => {
           if (!msg) return;
           if (msg.t === "state") { R = msg.room; render(); show(R.status === "playing" || R.status === "finished" ? (R.status === "finished" ? "winner" : "game") : "lobby"); }
-          if (msg.t === "full") { $("home-error").textContent = "রুম ভর্তি (সর্বোচ্চ ৬ জন)।"; show("home"); }
+          if (msg.t === "full") { $("home-error").textContent = "রুম ভর্তি হয়ে গেছে (হোস্ট যতজনের সিলেক্ট করেছে ততজনই হয়ে গেছে)।"; show("home"); }
         });
         hostConn.on("close", () => { alert("হোস্ট রুম ছেড়ে দিয়েছে, খেলা শেষ।"); leave(false); });
       });
@@ -262,7 +268,7 @@
   $("btn-local-add").addEventListener("click", () => {
     if (ONLINE || !R) return;
     const n = $("local-name").value.trim(); if (!n) return;
-    if (playersList().length >= MAX_PLAYERS) { $("lobby-error").textContent = "সর্বোচ্চ ৬ জন হয়ে গেছে।"; return; }
+    if (playersList().length >= (R.max || MAX_PLAYERS)) { $("lobby-error").textContent = `রুমের ধারণক্ষমতা (${bn(R.max || MAX_PLAYERS)} জন) পূর্ণ হয়ে গেছে।`; return; }
     const pid = "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     R.players[pid] = { name: n, score: 0 }; R.turnOrder.push(pid);
     $("local-name").value = ""; render();
@@ -291,7 +297,7 @@
     const list = playersList();
     const leader = list.slice().sort((a, b) => (b.score || 0) - (a.score || 0))[0];
     $("room-code-big").textContent = code;
-    $("lobby-count").textContent = bn(list.length);
+    $("lobby-count").textContent = `${bn(list.length)}/${bn(R.max || MAX_PLAYERS)}`;
     $("lobby-players").innerHTML = list.map((p) => playerLi(p, null)).join("");
     $("local-add").classList.toggle("hidden", ONLINE);
     $("btn-start").style.display = (!ONLINE || R.host === me.pid) ? "" : "none";
