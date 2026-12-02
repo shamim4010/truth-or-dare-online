@@ -498,6 +498,11 @@
         const pending = !!R.pending;
         const kindWord = R.pending ? (R.pending.type === "truth" ? "প্রশ্ন" : "টাস্ক") : "";
         $("deal-box").classList.toggle("hidden", !(pending && (!ONLINE || !mine)));
+        $("loading-card").classList.toggle("hidden", !(pending && ONLINE && mine));
+        if (pending) {
+          $("loading-icon").textContent = R.pending.type === "truth" ? "💬" : "🔥";
+          $("loading-text").textContent = R.pending.type === "truth" ? "তোমার প্রশ্ন আসছে..." : "তোমার টাস্ক আসছে...";
+        }
         if (pending) {
           $("deal-title").textContent = `${curName} ${R.pending.type === "truth" ? "💬 Truth" : "🔥 Dare"} বেছেছে`;
           $("random-kind").textContent = kindWord;
@@ -514,6 +519,7 @@
         $("play-card").classList.remove("hidden");
         $("spin-box").classList.add("hidden");
         $("deal-box").classList.add("hidden");
+        $("loading-card").classList.add("hidden");
         $("play-card-type").textContent = (R.current.type === "truth" ? "💬 TRUTH" : "🔥 DARE") + (R.current.customBy ? " · ✍️ Custom" : "");
         $("play-card-text").textContent = R.current.text;
         const canAct = ONLINE ? R.current.by === me.pid : true;
