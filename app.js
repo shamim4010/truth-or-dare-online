@@ -4,8 +4,45 @@
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const MAX_PLAYERS = 6, WIN_SCORE = 100;
+  const MAX_PLAYERS = 6, WIN_SCORE = 50;
   const bn = (n) => String(n).replace(/\d/g, (d) => "০১২৩৪৫৬৭৮৯"[d]);
+  const PALETTE = ["#6366f1", "#e8c476", "#2f7fe0", "#e0344c", "#8b5cf6", "#2ea88a"];
+  const colorOf = (pid) => { let h = 0; for (const c of String(pid)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; };
+
+  // ---------- tiny WebAudio sfx ----------
+  let soundOn = localStorage.getItem("tod_sound") !== "0";
+  let AC = null;
+  function beep(freq, t0, dur, type, vol) {
+    if (!soundOn) return;
+    try {
+      AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+      const o = AC.createOscillator(), g = AC.createGain();
+      o.type = type || "sine"; o.frequency.value = freq;
+      const t = AC.currentTime + t0;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vol || 0.12, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(AC.destination);
+      o.start(t); o.stop(t + dur + 0.05);
+    } catch (e) {}
+  }
+  const sfx = (kind) => {
+    if (kind === "spin") { for (let i = 0; i < 7; i++) beep(300 + i * 90, i * 0.09, 0.08, "triangle", 0.08); }
+    if (kind === "card") { beep(520, 0, 0.12, "sine"); beep(780, 0.08, 0.16, "sine"); }
+    if (kind === "done") { beep(660, 0, 0.12); beep(880, 0.1, 0.2); }
+    if (kind === "skip") { beep(220, 0, 0.2, "sawtooth", 0.06); }
+    if (kind === "win") { [523, 659, 784, 1046].forEach((f, i) => beep(f, i * 0.13, 0.25, "triangle", 0.12)); }
+    if (kind === "react") { beep(980, 0, 0.08, "sine", 0.06); }
+  };
+  function boom(big) {
+    if (!window.confetti) return;
+    try {
+      window.confetti({ particleCount: big ? 160 : 45, spread: big ? 100 : 60, origin: { y: 0.7 }, colors: PALETTE });
+      if (big) setTimeout(() => window.confetti({ particleCount: 90, spread: 120, origin: { y: 0.4 }, colors: PALETTE }), 350);
+    } catch (e) {}
+  }
+  // local transition trackers
+  let lastSpinN = 0, lastCardKey = "", lastReactN = 0, lastStatus = "", spinningUntil = 0, cardStartAt = 0, wheelKey = "";
 
   // ---------- Firebase init ----------
   let db = null;
@@ -58,7 +95,7 @@
       host: hostPid, mood: md, status: "lobby", max: max || MAX_PLAYERS,
       players: { [hostPid]: { name: hostName, score: 0 } },
       turnOrder: [hostPid], turn: 0, round: 1, current: null,
-      lastText: "", winner: null,
+      lastText: "", winner: null, needSpin: true, spin: null, spinCount: 0, feed: [], react: null,
     };
   }
   function show(screen) {
@@ -111,24 +148,48 @@
     while (text === R.lastText && guard++ < 8) text = window.GEN[type](R.mood);
     return text;
   }
+  function pushFeed(text) {
+    R.feed = R.feed || [];
+    R.feed.unshift(text);
+    if (R.feed.length > 6) R.feed.length = 6;
+  }
   function applyAction(pid, a) {
     if (!R) return;
     const cur = currentPid();
     switch (a.kind) {
       case "start":
-        if (pid === R.host && playersList().length >= 2) R.status = "playing";
+        if (pid === R.host && playersList().length >= 2) { R.status = "playing"; R.needSpin = true; R.spin = null; R.spinCount = 0; }
         break;
+      case "spin": {
+        if (R.current || !R.needSpin) return;
+        const l = playersList(); if (!l.length) return;
+        const idx = Math.floor(Math.random() * l.length);
+        const seg = 360 / l.length;
+        const targetCenter = idx * seg + seg / 2;
+        const desired = ((360 - targetCenter) % 360 + 360) % 360;
+        let deg = (R.spin ? R.spin.deg : 0) + 1800;
+        deg += ((desired - (deg % 360)) + 360) % 360;
+        R.spin = { target: l[idx].pid, deg, n: (R.spinCount || 0) + 1 };
+        R.spinCount = (R.spinCount || 0) + 1;
+        if (R.spinCount > 1) R.round = (R.round || 1) + 1;
+        R.turn = idx;
+        R.needSpin = false;
+        pushFeed(`🎡 স্পিনে ${l[idx].name}-এর পালা এলো`);
+        break;
+      }
       case "choose":
         if (ONLINE && pid !== cur) return;
-        if (R.current) return;
+        if (R.current || R.needSpin) return;
         R.current = { type: a.type, text: drawCard(a.type), by: cur, proof: null, swapped: false };
         R.lastText = R.current.text;
+        pushFeed(`${a.type === "truth" ? "💬" : "🔥"} ${R.players[cur].name} ${a.type === "truth" ? "Truth" : "Dare"} কার্ড নিল`);
         break;
       case "custom": {
         if (R.current || !a.text) return;
         if (ONLINE && pid === cur) return; // অন্যরা কার্ড দেয়
         R.current = { type: a.type, text: String(a.text).slice(0, 300), by: cur, proof: null, swapped: true, customBy: pid };
         R.lastText = R.current.text;
+        pushFeed(`✍️ ${R.players[pid] ? R.players[pid].name : "একজন"} Custom কার্ড দিল ${R.players[cur].name}-কে`);
         break;
       }
       case "swap":
@@ -146,20 +207,22 @@
       case "done": case "skip": {
         if (!R.current || R.current.by !== cur) return;
         if (ONLINE && pid !== cur) return;
-        const delta = a.kind === "skip" ? -5 : (R.current.type === "truth" ? 10 : 15);
+        const delta = a.kind === "skip" ? -5 : 5;
         const ns = Math.max(0, (R.players[cur].score || 0) + delta);
         R.players[cur].score = ns;
+        pushFeed(a.kind === "skip" ? `⏭️ ${R.players[cur].name} স্কিপ করল (−৫)` : `✅ ${R.players[cur].name} শেষ করল (+৫)`);
         R.current = null;
         if (ns >= WIN_SCORE) { R.status = "finished"; R.winner = cur; break; }
-        const len = playersList().length;
-        R.turn = (R.turn + 1) % len;
-        if (R.turn === 0) R.round = (R.round || 1) + 1;
+        R.needSpin = true;
         break;
       }
+      case "react":
+        R.react = { e: String(a.e || "❤️").slice(0, 4), by: pid, n: ((R.react && R.react.n) || 0) + 1 };
+        break;
       case "again":
         if (pid !== R.host) return;
         for (const p of playersList()) R.players[p.pid].score = 0;
-        R.status = "playing"; R.winner = null; R.turn = 0; R.round = 1; R.current = null;
+        R.status = "playing"; R.winner = null; R.turn = 0; R.round = 1; R.current = null; R.needSpin = true; R.spin = null; R.spinCount = 0; R.feed = []; R.react = null;
         break;
     }
     persist();
@@ -221,6 +284,22 @@
     act({ kind: "start" }); show("game");
   });
   $("btn-again").addEventListener("click", () => { act({ kind: "again" }); show("game"); });
+  $("btn-spin").addEventListener("click", () => act({ kind: "spin" }));
+  function paintSoundBtn() { $("btn-sound").textContent = soundOn ? "🔊" : "🔇"; }
+  paintSoundBtn();
+  $("btn-sound").addEventListener("click", () => { soundOn = !soundOn; localStorage.setItem("tod_sound", soundOn ? "1" : "0"); paintSoundBtn(); if (soundOn) sfx("card"); });
+  $("react-bar").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-react]"); if (!b || !R || R.status !== "playing") return;
+    act({ kind: "react", e: b.dataset.react });
+  });
+  function floatEmoji(e) {
+    const layer = $("float-layer"); if (!layer) return;
+    const el = document.createElement("div");
+    el.className = "float-emoji"; el.textContent = e;
+    el.style.left = (12 + Math.random() * 72) + "%";
+    layer.appendChild(el);
+    setTimeout(() => el.remove(), 2300);
+  }
 
   function compressImage(file) {
     return new Promise((resolve, reject) => {
@@ -285,8 +364,17 @@
     const tags = [];
     if (R.host === p.pid) tags.push('<span class="tag host">হোস্ট</span>');
     if (leaderPid === p.pid) tags.push('<span class="tag leader">এগিয়ে আছে</span>');
-    return `<li class="${p.pid === me.pid ? "me" : ""}"><span>${escapeHtml(p.name)}${tags.join("")}</span><span class="score">${bn(p.score || 0)}</span></li>`;
+    const pct = Math.min(100, Math.round(((p.score || 0) / WIN_SCORE) * 100));
+    return `<li class="${p.pid === me.pid ? "me" : ""}"><span class="pname"><span class="avatar" style="background:${colorOf(p.pid)}">${escapeHtml((p.name || "?").slice(0, 1))}</span>${escapeHtml(p.name)}${tags.join("")}</span><span class="pside"><span class="score">${bn(p.score || 0)}</span><span class="pbar"><i style="width:${pct}%"></i></span></span></li>`;
   }
+  setInterval(() => {
+    const bar = $("timer-bar"); if (!bar) return;
+    if (R && R.current && cardStartAt) {
+      const left = Math.max(0, 100 - ((Date.now() - cardStartAt) / 60000) * 100);
+      bar.style.width = left + "%";
+      bar.classList.toggle("low", left < 20);
+    } else bar.style.width = "100%";
+  }, 250);
   function render() {
     if (!R) return;
     const list = playersList();
@@ -302,13 +390,39 @@
     const cur = currentPid();
     const curName = cur && R.players[cur] ? R.players[cur].name : "";
     const mine = isMyTurn();
+    // ----- transition effects (sound / confetti / floating emoji) -----
+    if (R.spin && R.spin.n !== lastSpinN) {
+      lastSpinN = R.spin.n; spinningUntil = Date.now() + 3200; sfx("spin");
+      setTimeout(() => render(), 3350);
+    }
+    const cardKey = R.current ? R.current.by + "|" + R.current.text : "";
+    if (cardKey && cardKey !== lastCardKey) { sfx("card"); cardStartAt = Date.now(); }
+    lastCardKey = cardKey;
+    if (R.react && R.react.n !== lastReactN) { lastReactN = R.react.n; floatEmoji(R.react.e); sfx("react"); }
+    if (R.status === "finished" && lastStatus !== "finished") { sfx("win"); boom(true); }
+    lastStatus = R.status;
+    $("feed").innerHTML = (R.feed || []).map((f) => `<li>${escapeHtml(f)}</li>`).join("");
     if (R.status === "playing") {
       if (!R.current) {
-        $("turn-banner").textContent = mine && ONLINE ? `🎯 তোমার পালা, ${me.name}!` : `🎯 এখন ${curName}-এর পালা`;
+        const spinning = Date.now() < spinningUntil;
+        // ----- wheel -----
+        $("spin-box").classList.remove("hidden");
+        const disc = $("wheel-disc");
+        const wKey = list.map((p) => p.pid).join(",");
+        if (wKey !== wheelKey) {
+          wheelKey = wKey;
+          const seg = 360 / Math.max(1, list.length);
+          disc.style.background = "conic-gradient(from " + (-seg / 2) + "deg, " + list.map((p, i) => `${colorOf(p.pid)} ${(i * seg).toFixed(1)}deg ${((i + 1) * seg).toFixed(1)}deg`).join(", ") + ")";
+          disc.innerHTML = list.map((p, i) => `<div class="wheel-label" style="transform: rotate(${(i * seg + seg / 2).toFixed(1)}deg)"><span>${escapeHtml(p.name)}</span></div>`).join("");
+        }
+        disc.style.transform = `rotate(${R.spin ? R.spin.deg : 0}deg)`;
+        $("btn-spin").style.display = R.needSpin ? "" : "none";
+        $("spin-result").textContent = R.needSpin ? "স্পিন করে ঠিক করো এবার কার পালা!" : (spinning ? "চাকা ঘুরছে..." : `🎯 ${curName}-এর পালা এসেছে!`);
+        $("turn-banner").textContent = R.needSpin ? "🎡 স্পিন করো, দেখি কার পালা!" : (mine && ONLINE ? `🎯 তোমার পালা, ${me.name}!` : `🎯 এখন ${curName}-এর পালা`);
         $("custom-box").classList.toggle("hidden", ONLINE && mine);
         $("custom-title").textContent = `✍️ ${curName}-কে Custom প্রশ্ন/Dare দাও`;
-        $("choose-box").style.display = mine ? "" : "none";
-        $("wait-text").textContent = mine ? (ONLINE ? "" : "ফোনটা ওর হাতে দাও, সে Truth বা Dare বেছে নেবে") : `${curName} Truth বা Dare বেছে নিচ্ছে...`;
+        $("choose-box").style.display = (mine && !R.needSpin && !spinning) ? "" : "none";
+        $("wait-text").textContent = R.needSpin ? "" : (spinning ? "" : (mine ? (ONLINE ? "" : "ফোনটা ওর হাতে দাও, সে Truth বা Dare বেছে নেবে") : `${curName} Truth বা Dare বেছে নিচ্ছে...`));
         $("play-card").classList.add("hidden");
       } else {
         const byName = R.players[R.current.by] ? R.players[R.current.by].name : "";
@@ -316,6 +430,7 @@
         $("choose-box").style.display = "none";
         $("wait-text").textContent = "";
         $("play-card").classList.remove("hidden");
+        $("spin-box").classList.add("hidden");
         $("custom-box").classList.add("hidden");
         $("play-card-type").textContent = (R.current.type === "truth" ? "💬 TRUTH" : "🔥 DARE") + (R.current.customBy ? " · ✍️ Custom" : "");
         $("play-card-text").textContent = R.current.text;

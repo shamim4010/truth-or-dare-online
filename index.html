@@ -9,12 +9,14 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script src="firebase-config.js"></script>
 <script src="generator.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
 </head>
 <body>
 <div id="app">
   <header>
     <h1>🎭 Truth or Dare</h1>
     <p id="mode-badge" class="badge">…</p>
+    <button id="btn-sound" class="sound-btn" title="শব্দ অন/অফ">🔊</button>
   </header>
 
   <!-- HOME -->
@@ -74,15 +76,25 @@
       </div>
       <div id="turn-banner" class="turn-banner"></div>
 
+      <div id="spin-box" class="spin-box hidden">
+        <div class="wheel-wrap">
+          <div class="wheel-pointer">▼</div>
+          <div id="wheel" class="wheel"><div id="wheel-disc" class="wheel-disc"></div><div class="wheel-hub">🎭</div></div>
+        </div>
+        <button id="btn-spin" class="primary spin-btn">🎡 স্পিন করো</button>
+        <p id="spin-result" class="spin-result"></p>
+      </div>
+
       <div id="choose-box" class="choose-box">
-        <button id="btn-truth" class="truth-btn">💬 সত্যি (Truth)<br><small>+১০ পয়েন্ট</small></button>
-        <button id="btn-dare" class="dare-btn">🔥 সাহস (Dare)<br><small>+১৫ পয়েন্ট</small></button>
+        <button id="btn-truth" class="truth-btn">💬 সত্যি (Truth)<br><small>+৫ পয়েন্ট</small></button>
+        <button id="btn-dare" class="dare-btn">🔥 সাহস (Dare)<br><small>+৫ পয়েন্ট</small></button>
       </div>
       <p id="wait-text" class="hint center"></p>
 
       <div id="play-card" class="play-card hidden">
         <div id="play-card-type" class="play-card-type"></div>
         <div id="play-card-text" class="play-card-text"></div>
+        <div class="timer-track"><div id="timer-bar" class="timer-bar"></div></div>
         <img id="proof-img" class="proof-img hidden" alt="Dare প্রমাণ" />
         <div id="proof-box" class="proof-box hidden">
           <label>📸 Dare শেষ করে ছবি/স্ক্রিনশট প্রমাণ দাও</label>
@@ -99,6 +111,14 @@
 
       <h3>🏆 স্কোরবোর্ড</h3>
       <ul id="scoreboard" class="players"></ul>
+      <div id="react-bar" class="react-bar">
+        <button data-react="❤️">❤️</button>
+        <button data-react="😂">😂</button>
+        <button data-react="😮">😮</button>
+        <button data-react="👏">👏</button>
+        <button data-react="🔥">🔥</button>
+      </div>
+      <ul id="feed" class="feed"></ul>
 
       <div id="custom-box" class="add-box hidden">
         <h3 id="custom-title">✍️ Custom প্রশ্ন/Dare দাও</h3>
@@ -122,13 +142,14 @@
     <div class="card center">
       <div class="trophy">🏆</div>
       <h2 id="winner-text"></h2>
-      <p class="hint">১০০ পয়েন্ট পেয়ে চ্যাম্পিয়ন!</p>
+      <p class="hint">৫০ পয়েন্ট পেয়ে চ্যাম্পিয়ন!</p>
       <ul id="final-scores" class="players"></ul>
       <button id="btn-again" class="primary">🔁 আবার খেলো</button>
       <button id="btn-home" class="ghost">হোমে যাও</button>
     </div>
   </section>
 </div>
+<div id="float-layer"></div>
 <script src="app.js"></script>
 </body>
 </html>
