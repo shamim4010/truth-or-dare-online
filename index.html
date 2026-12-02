@@ -63,6 +63,14 @@
       </div>
       <button id="btn-start" class="primary">▶️ খেলা শুরু করো</button>
       <button id="btn-leave-lobby" class="ghost">রুম ছেড়ে যাও</button>
+      <div class="chat-panel">
+        <h3>💬 রুম চ্যাট</h3>
+        <div id="chat-list-lobby" class="chat-list"></div>
+        <div class="chat-row">
+          <input id="chat-input-lobby" type="text" maxlength="200" placeholder="মেসেজ লেখো..." />
+          <button id="btn-chat-lobby" class="secondary small">পাঠাও</button>
+        </div>
+      </div>
       <p id="lobby-error" class="error"></p>
     </div>
   </section>
@@ -77,11 +85,17 @@
       <div id="turn-banner" class="turn-banner"></div>
 
       <div id="spin-box" class="spin-box hidden">
-        <div class="wheel-wrap">
-          <div class="wheel-pointer">▼</div>
-          <div id="wheel" class="wheel"><div id="wheel-disc" class="wheel-disc"></div><div class="wheel-hub">🎭</div></div>
+        <div class="bottle-stage" id="bottle-stage">
+          <div id="bottle-chips"></div>
+          <svg id="bottle" class="bottle" viewBox="0 0 100 200" aria-hidden="true">
+            <rect x="42" y="4" width="16" height="14" rx="3" fill="#e0344c"/>
+            <path d="M42 18 h16 v18 c0 8 14 14 14 30 v104 a14 14 0 0 1 -14 14 h-16 a14 14 0 0 1 -14 -14 v-104 c0 -16 14 -22 14 -30 z" fill="#12a594"/>
+            <path d="M42 18 h16 v18 c0 8 14 14 14 30 v20 h-44 v-20 c0 -16 14 -22 14 -30 z" fill="#17b6a7"/>
+            <rect x="34" y="96" width="32" height="40" rx="6" fill="#f4f0e6"/>
+            <path d="M50 104 l3.7 7.6 8.4 1.2 -6 6 1.4 8.3 -7.5 -3.9 -7.5 3.9 1.4 -8.3 -6 -6 8.4 -1.2 z" fill="#e0344c"/>
+          </svg>
         </div>
-        <button id="btn-spin" class="primary spin-btn">🎡 স্পিন করো</button>
+        <button id="btn-spin" class="primary spin-btn">🌀 বোতল ঘোরাও</button>
         <p id="spin-result" class="spin-result"></p>
       </div>
 
@@ -91,10 +105,27 @@
       </div>
       <p id="wait-text" class="hint center"></p>
 
+      <div id="deal-box" class="deal-box hidden">
+        <h3 id="deal-title">কার্ড ঠিক করো</h3>
+        <button id="btn-random" class="primary">🎲 Random <span id="random-kind">প্রশ্ন</span> দাও</button>
+        <div class="divider">অথবা Custom লেখো</div>
+        <div class="add-row">
+          <textarea id="custom-text" rows="2" maxlength="300" placeholder="নিজের মতো করে লেখো..."></textarea>
+        </div>
+        <button id="btn-custom-send" class="secondary">✍️ Custom কার্ড পাঠাও</button>
+        <p id="custom-status" class="hint"></p>
+      </div>
+
       <div id="play-card" class="play-card hidden">
         <div id="play-card-type" class="play-card-type"></div>
         <div id="play-card-text" class="play-card-text"></div>
         <div class="timer-track"><div id="timer-bar" class="timer-bar"></div></div>
+        <div id="answer-view" class="answer-view hidden"></div>
+        <div id="answer-box" class="answer-box hidden">
+          <label>✍️ তোমার উত্তর লিখে Submit করো (সবাই দেখতে পাবে)</label>
+          <textarea id="answer-text" rows="3" maxlength="500" placeholder="এখানে উত্তর লেখো..."></textarea>
+          <button id="btn-answer" class="primary">📨 উত্তর Submit করো</button>
+        </div>
         <img id="proof-img" class="proof-img hidden" alt="Dare প্রমাণ" />
         <div id="proof-box" class="proof-box hidden">
           <label>📸 Dare শেষ করে ছবি/স্ক্রিনশট প্রমাণ দাও</label>
@@ -120,17 +151,13 @@
       </div>
       <ul id="feed" class="feed"></ul>
 
-      <div id="custom-box" class="add-box hidden">
-        <h3 id="custom-title">✍️ Custom প্রশ্ন/Dare দাও</h3>
-        <div class="add-row">
-          <select id="custom-type">
-            <option value="truth">Truth প্রশ্ন</option>
-            <option value="dare">Dare টাস্ক</option>
-          </select>
+      <div class="chat-panel">
+        <h3>💬 রুম চ্যাট</h3>
+        <div id="chat-list-game" class="chat-list"></div>
+        <div class="chat-row">
+          <input id="chat-input-game" type="text" maxlength="200" placeholder="মেসেজ লেখো..." />
+          <button id="btn-chat-game" class="secondary small">পাঠাও</button>
         </div>
-        <textarea id="custom-text" rows="2" maxlength="300" placeholder="নিজের মতো করে প্রশ্ন বা ডেয়ার লেখো..."></textarea>
-        <button id="btn-custom-send" class="secondary">✍️ Custom কার্ড পাঠাও</button>
-        <p id="custom-status" class="hint"></p>
       </div>
 
       <button id="btn-leave-game" class="ghost">রুম ছেড়ে যাও</button>

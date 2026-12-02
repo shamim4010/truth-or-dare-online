@@ -95,7 +95,7 @@
       host: hostPid, mood: md, status: "lobby", max: max || MAX_PLAYERS,
       players: { [hostPid]: { name: hostName, score: 0 } },
       turnOrder: [hostPid], turn: 0, round: 1, current: null,
-      lastText: "", winner: null, needSpin: true, spin: null, spinCount: 0, feed: [], react: null,
+      lastText: "", winner: null, needSpin: true, spin: null, spinCount: 0, feed: [], react: null, pending: null,
     };
   }
   function show(screen) {
@@ -119,11 +119,12 @@
   // ---------- sync ----------
   function persist() { // write local state to Firebase, then render
     render();
-    if (ONLINE && roomRef) roomRef.set(R).catch(() => {});
+    if (ONLINE && roomRef) roomRef.update(R).catch(() => {});
   }
   function subscribe() {
     if (!roomRef || subscribed) return;
     subscribed = true;
+    bindChat();
     roomRef.on("value", (snap) => {
       const val = snap.val();
       if (!val) { // room deleted (host left)
@@ -132,6 +133,7 @@
         show("home");
         return;
       }
+      delete val.chat;
       R = val;
       render();
       if (R.status === "playing") show("game");
@@ -140,6 +142,28 @@
     });
   }
   function act(action) { applyAction(me.pid, action); }
+
+  // ---------- room chat (separate child node, survives state updates) ----------
+  let chatRef = null;
+  function bindChat() {
+    if (!roomRef || chatRef) return;
+    chatRef = roomRef.child("chat");
+    chatRef.limitToLast(30).on("value", (snap) => renderChat(snap.val()));
+  }
+  function renderChat(obj) {
+    if (!obj) return;
+    const msgs = Object.values(obj).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    const html = msgs.map((m) => `<div class="chat-msg"><b style="color:${colorOf(m.pid)}">${escapeHtml(m.name || "?")}</b><span>${escapeHtml(m.text || "")}</span></div>`).join("");
+    for (const id of ["chat-list-lobby", "chat-list-game"]) {
+      const el = $(id); if (el) { el.innerHTML = html; el.scrollTop = el.scrollHeight; }
+    }
+  }
+  function sendChat(inputId) {
+    const inp = $(inputId); if (!inp) return;
+    const text = inp.value.trim(); if (!text) return;
+    inp.value = "";
+    if (ONLINE && chatRef) chatRef.push({ pid: me.pid, name: me.name, text: text.slice(0, 200), ts: Date.now() }).catch(() => {});
+  }
 
   // ---------- game logic ----------
   function drawCard(type) {
@@ -158,15 +182,14 @@
     const cur = currentPid();
     switch (a.kind) {
       case "start":
-        if (pid === R.host && playersList().length >= 2) { R.status = "playing"; R.needSpin = true; R.spin = null; R.spinCount = 0; }
+        if (pid === R.host && playersList().length >= 2) { R.status = "playing"; R.needSpin = true; R.spin = null; R.spinCount = 0; R.pending = null; }
         break;
       case "spin": {
         if (R.current || !R.needSpin) return;
         const l = playersList(); if (!l.length) return;
         const idx = Math.floor(Math.random() * l.length);
         const seg = 360 / l.length;
-        const targetCenter = idx * seg + seg / 2;
-        const desired = ((360 - targetCenter) % 360 + 360) % 360;
+        const desired = idx * seg;
         let deg = (R.spin ? R.spin.deg : 0) + 1800;
         deg += ((desired - (deg % 360)) + 360) % 360;
         R.spin = { target: l[idx].pid, deg, n: (R.spinCount || 0) + 1 };
@@ -179,23 +202,34 @@
       }
       case "choose":
         if (ONLINE && pid !== cur) return;
-        if (R.current || R.needSpin) return;
-        R.current = { type: a.type, text: drawCard(a.type), by: cur, proof: null, swapped: false };
-        R.lastText = R.current.text;
-        pushFeed(`${a.type === "truth" ? "💬" : "🔥"} ${R.players[cur].name} ${a.type === "truth" ? "Truth" : "Dare"} কার্ড নিল`);
+        if (R.current || R.needSpin || R.pending) return;
+        R.pending = { type: a.type, by: cur };
+        pushFeed(`${a.type === "truth" ? "💬" : "🔥"} ${R.players[cur].name} ${a.type === "truth" ? "Truth" : "Dare"} বেছেছে, বাকিরা কার্ড ঠিক করছে`);
         break;
-      case "custom": {
-        if (R.current || !a.text) return;
-        if (ONLINE && pid === cur) return; // অন্যরা কার্ড দেয়
-        R.current = { type: a.type, text: String(a.text).slice(0, 300), by: cur, proof: null, swapped: true, customBy: pid };
+      case "deal-random": {
+        if (!R.pending || R.current) return;
+        if (ONLINE && pid === cur) return;
+        const t = R.pending.type;
+        R.current = { type: t, text: drawCard(t), by: cur, proof: null, swapped: false, answer: null };
         R.lastText = R.current.text;
+        R.pending = null;
+        pushFeed(`🎲 Random ${t === "truth" ? "প্রশ্ন" : "টাস্ক"} দেওয়া হলো ${R.players[cur].name}-কে`);
+        break;
+      }
+      case "custom": {
+        if (!R.pending || R.current || !a.text) return;
+        if (ONLINE && pid === cur) return; // অন্যরা কার্ড দেয়
+        const t = R.pending.type;
+        R.current = { type: t, text: String(a.text).slice(0, 300), by: cur, proof: null, swapped: true, customBy: pid, answer: null };
+        R.lastText = R.current.text;
+        R.pending = null;
         pushFeed(`✍️ ${R.players[pid] ? R.players[pid].name : "একজন"} Custom কার্ড দিল ${R.players[cur].name}-কে`);
         break;
       }
       case "swap":
         if (!R.current || R.current.by !== cur) return;
         if (ONLINE && pid !== cur) return;
-        if (R.current.swapped) return;
+        if (R.current.swapped || R.current.answer || R.current.proof) return;
         R.current.text = drawCard(R.current.type);
         R.current.swapped = true; R.lastText = R.current.text;
         break;
@@ -203,16 +237,43 @@
         if (!R.current || R.current.by !== cur) return;
         if (ONLINE && pid !== cur) return;
         R.current.proof = a.data;
+        pushFeed(`📸 ${R.players[cur].name} Dare-এর প্রমাণ পাঠাল`);
         break;
+      case "answer": {
+        if (!R.current || R.current.type !== "truth" || R.current.by !== cur) return;
+        if (ONLINE && pid !== cur) return;
+        if (R.current.answer || !a.text) return;
+        R.current.answer = String(a.text).slice(0, 500);
+        const ns = Math.max(0, (R.players[cur].score || 0) + 5);
+        R.players[cur].score = ns;
+        pushFeed(`💬 ${R.players[cur].name} উত্তর জমা দিল (+৫)`);
+        if (ns >= WIN_SCORE) { R.status = "finished"; R.winner = cur; R.current = null; }
+        break;
+      }
       case "done": case "skip": {
         if (!R.current || R.current.by !== cur) return;
         if (ONLINE && pid !== cur) return;
-        const delta = a.kind === "skip" ? -5 : 5;
-        const ns = Math.max(0, (R.players[cur].score || 0) + delta);
-        R.players[cur].score = ns;
-        pushFeed(a.kind === "skip" ? `⏭️ ${R.players[cur].name} স্কিপ করল (−৫)` : `✅ ${R.players[cur].name} শেষ করল (+৫)`);
+        if (a.kind === "done") {
+          if (R.current.type === "truth") {
+            if (!R.current.answer) return; // আগে উত্তর Submit করতে হবে
+            pushFeed(`➡️ ${R.players[cur].name}-এর কার্ড শেষ, এবার স্পিন`);
+          } else {
+            if (!R.current.proof) return; // Dare-এ ছবির প্রমাণ বাধ্যতামূলক
+            const ns = Math.max(0, (R.players[cur].score || 0) + 5);
+            R.players[cur].score = ns;
+            pushFeed(`✅ ${R.players[cur].name} Dare শেষ করল (+৫)`);
+            R.current = null;
+            if (ns >= WIN_SCORE) { R.status = "finished"; R.winner = cur; break; }
+            R.needSpin = true;
+            break;
+          }
+        } else {
+          const ns = Math.max(0, (R.players[cur].score || 0) - 5);
+          R.players[cur].score = ns;
+          pushFeed(`⏭️ ${R.players[cur].name} স্কিপ করল (−৫)`);
+        }
         R.current = null;
-        if (ns >= WIN_SCORE) { R.status = "finished"; R.winner = cur; break; }
+        R.pending = null;
         R.needSpin = true;
         break;
       }
@@ -222,7 +283,7 @@
       case "again":
         if (pid !== R.host) return;
         for (const p of playersList()) R.players[p.pid].score = 0;
-        R.status = "playing"; R.winner = null; R.turn = 0; R.round = 1; R.current = null; R.needSpin = true; R.spin = null; R.spinCount = 0; R.feed = []; R.react = null;
+        R.status = "playing"; R.winner = null; R.turn = 0; R.round = 1; R.current = null; R.needSpin = true; R.spin = null; R.spinCount = 0; R.feed = []; R.react = null; R.pending = null;
         break;
     }
     persist();
@@ -324,13 +385,24 @@
   });
 
   $("btn-custom-send").addEventListener("click", () => {
-    const type = $("custom-type").value;
     const text = $("custom-text").value.trim();
     if (!text) { $("custom-status").textContent = "আগে প্রশ্ন/টাস্কটা লেখো।"; return; }
-    act({ kind: "custom", type, text });
+    act({ kind: "custom", text });
     $("custom-text").value = "";
     $("custom-status").textContent = "পাঠানো হয়েছে ✅";
   });
+  $("btn-random").addEventListener("click", () => act({ kind: "deal-random" }));
+  $("btn-answer").addEventListener("click", () => {
+    const text = $("answer-text").value.trim();
+    if (!text) return;
+    act({ kind: "answer", text });
+    $("answer-text").value = "";
+  });
+  $("btn-chat-lobby").addEventListener("click", () => sendChat("chat-input-lobby"));
+  $("btn-chat-game").addEventListener("click", () => sendChat("chat-input-game"));
+  for (const id of ["chat-input-lobby", "chat-input-game"]) {
+    $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") sendChat(id); });
+  }
 
   $("btn-copy").addEventListener("click", () => { if (navigator.clipboard) navigator.clipboard.writeText(code); $("btn-copy").textContent = "✅ কপি হয়েছে"; setTimeout(() => $("btn-copy").textContent = "📋 কোড কপি করো", 1500); });
 
@@ -344,6 +416,7 @@
   });
 
   function cleanup(deleteRoom) {
+    if (chatRef) { try { chatRef.off(); } catch (e) {} chatRef = null; }
     if (roomRef) {
       try { roomRef.off(); } catch (e) {}
       if (ONLINE && deleteRoom) {
@@ -402,27 +475,36 @@
     if (R.status === "finished" && lastStatus !== "finished") { sfx("win"); boom(true); }
     lastStatus = R.status;
     $("feed").innerHTML = (R.feed || []).map((f) => `<li>${escapeHtml(f)}</li>`).join("");
+    document.querySelectorAll(".chat-panel").forEach((el) => el.classList.toggle("hidden", !ONLINE));
     if (R.status === "playing") {
       if (!R.current) {
         const spinning = Date.now() < spinningUntil;
-        // ----- wheel -----
+        // ----- bottle stage -----
         $("spin-box").classList.remove("hidden");
-        const disc = $("wheel-disc");
+        const segB = 360 / Math.max(1, list.length);
         const wKey = list.map((p) => p.pid).join(",");
         if (wKey !== wheelKey) {
           wheelKey = wKey;
-          const seg = 360 / Math.max(1, list.length);
-          disc.style.background = "conic-gradient(from " + (-seg / 2) + "deg, " + list.map((p, i) => `${colorOf(p.pid)} ${(i * seg).toFixed(1)}deg ${((i + 1) * seg).toFixed(1)}deg`).join(", ") + ")";
-          disc.innerHTML = list.map((p, i) => `<div class="wheel-label" style="transform: rotate(${(i * seg + seg / 2).toFixed(1)}deg)"><span>${escapeHtml(p.name)}</span></div>`).join("");
+          $("bottle-chips").innerHTML = list.map((p, i) => {
+            const a = i * segB;
+            return `<div class="chip" style="transform: rotate(${a}deg) translateY(-128px) rotate(${-a}deg)"><span class="chip-dot" style="background:${colorOf(p.pid)}">${escapeHtml((p.name || "?").slice(0, 1))}</span>${escapeHtml(p.name)}</div>`;
+          }).join("");
         }
-        disc.style.transform = `rotate(${R.spin ? R.spin.deg : 0}deg)`;
+        $("bottle").style.transform = `rotate(${R.spin ? R.spin.deg : 0}deg)`;
         $("btn-spin").style.display = R.needSpin ? "" : "none";
-        $("spin-result").textContent = R.needSpin ? "স্পিন করে ঠিক করো এবার কার পালা!" : (spinning ? "চাকা ঘুরছে..." : `🎯 ${curName}-এর পালা এসেছে!`);
-        $("turn-banner").textContent = R.needSpin ? "🎡 স্পিন করো, দেখি কার পালা!" : (mine && ONLINE ? `🎯 তোমার পালা, ${me.name}!` : `🎯 এখন ${curName}-এর পালা`);
-        $("custom-box").classList.toggle("hidden", ONLINE && mine);
-        $("custom-title").textContent = `✍️ ${curName}-কে Custom প্রশ্ন/Dare দাও`;
-        $("choose-box").style.display = (mine && !R.needSpin && !spinning) ? "" : "none";
-        $("wait-text").textContent = R.needSpin ? "" : (spinning ? "" : (mine ? (ONLINE ? "" : "ফোনটা ওর হাতে দাও, সে Truth বা Dare বেছে নেবে") : `${curName} Truth বা Dare বেছে নিচ্ছে...`));
+        $("spin-result").textContent = R.needSpin ? "বোতল ঘুরিয়ে ঠিক করো এবার কার পালা!" : (spinning ? "বোতল ঘুরছে..." : `🎯 ${curName}-এর পালা এসেছে!`);
+        $("turn-banner").textContent = R.needSpin ? "🌀 বোতল ঘোরাও, দেখি কার পালা!" : (mine && ONLINE ? `🎯 তোমার পালা, ${me.name}!` : `🎯 এখন ${curName}-এর পালা`);
+        // ----- deal phase: others pick Random or Custom -----
+        const pending = !!R.pending;
+        const kindWord = R.pending ? (R.pending.type === "truth" ? "প্রশ্ন" : "টাস্ক") : "";
+        $("deal-box").classList.toggle("hidden", !(pending && (!ONLINE || !mine)));
+        if (pending) {
+          $("deal-title").textContent = `${curName} ${R.pending.type === "truth" ? "💬 Truth" : "🔥 Dare"} বেছেছে`;
+          $("random-kind").textContent = kindWord;
+          $("custom-text").placeholder = R.pending.type === "truth" ? "নিজের প্রশ্ন লেখো..." : "নিজের টাস্ক লেখো...";
+        }
+        $("choose-box").style.display = (mine && !R.needSpin && !spinning && !pending) ? "" : "none";
+        $("wait-text").textContent = R.needSpin || spinning ? "" : (pending ? (mine ? `বাকিরা তোমার জন্য ${kindWord} ঠিক করছে...` : "") : (mine ? (ONLINE ? "" : "ফোনটা ওর হাতে দাও, সে Truth বা Dare বেছে নেবে") : `${curName} Truth বা Dare বেছে নিচ্ছে...`));
         $("play-card").classList.add("hidden");
       } else {
         const byName = R.players[R.current.by] ? R.players[R.current.by].name : "";
@@ -431,7 +513,7 @@
         $("wait-text").textContent = "";
         $("play-card").classList.remove("hidden");
         $("spin-box").classList.add("hidden");
-        $("custom-box").classList.add("hidden");
+        $("deal-box").classList.add("hidden");
         $("play-card-type").textContent = (R.current.type === "truth" ? "💬 TRUTH" : "🔥 DARE") + (R.current.customBy ? " · ✍️ Custom" : "");
         $("play-card-text").textContent = R.current.text;
         const canAct = ONLINE ? R.current.by === me.pid : true;
@@ -442,7 +524,22 @@
         $("proof-box").classList.toggle("hidden", !(R.current.type === "dare" && canAct && !R.current.proof));
         if (R.current.proof) { $("proof-img").src = R.current.proof; $("proof-img").classList.remove("hidden"); }
         else $("proof-img").classList.add("hidden");
-        if (!canAct) $("wait-text").textContent = `${byName} কাজটা শেষ করছে...`;
+        // ----- truth: written answer, visible to everyone -----
+        $("answer-box").classList.toggle("hidden", !(R.current.type === "truth" && canAct && !R.current.answer));
+        if (R.current.answer) {
+          $("answer-view").classList.remove("hidden");
+          $("answer-view").innerHTML = `💬 <b>${escapeHtml(byName)}-এর উত্তর:</b> ${escapeHtml(R.current.answer)}`;
+        } else $("answer-view").classList.add("hidden");
+        // ----- done button gating -----
+        const doneBtn = $("btn-done");
+        if (R.current.type === "truth") {
+          doneBtn.disabled = !R.current.answer;
+          doneBtn.textContent = R.current.answer ? "➡️ হয়ে গেছে, পরের পালা" : "🔒 আগে উত্তর Submit করো";
+        } else {
+          doneBtn.disabled = !R.current.proof;
+          doneBtn.textContent = R.current.proof ? "✅ হয়ে গেছে" : "🔒 আগে ছবির প্রমাণ দাও";
+        }
+        if (!canAct) $("wait-text").textContent = R.current.type === "truth" && !R.current.answer ? `${byName} উত্তর লিখছে...` : `${byName} কাজটা শেষ করছে...`;
       }
       show("game");
     }
