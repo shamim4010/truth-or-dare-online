@@ -1,17 +1,24 @@
-// Truth or Dare — Online Multiplayer via PeerJS (WebRTC, zero-config).
-// Host-authoritative: the room creator's browser holds the game state and
-// broadcasts snapshots; guests send actions. No backend, no accounts.
-// Falls back to local pass-and-play if the peer connection cannot open.
+// Truth or Dare — Online Multiplayer via Firebase Realtime Database.
+// Server-relayed sync: works on any network (no peer-to-peer NAT issues).
+// Falls back to local pass-and-play when no Firebase config is present.
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id);
   const MAX_PLAYERS = 6, WIN_SCORE = 100;
   const bn = (n) => String(n).replace(/\d/g, (d) => "০১২৩৪৫৬৭৮৯"[d]);
 
-  let ONLINE = false; // becomes true once PeerJS opens
+  // ---------- Firebase init ----------
+  let db = null;
+  if (window.FIREBASE_CONFIG && window.firebase && window.firebase.database) {
+    try {
+      firebase.initializeApp(window.FIREBASE_CONFIG);
+      db = firebase.database();
+    } catch (e) { db = null; }
+  }
+  let ONLINE = !!db;
   $("bank-info").textContent = `কোনো রেডিমেড লিস্ট নেই: প্রতিটা কার্ড ক্লিকের সময় লাইভ জেনারেট হয় (${bn(window.GEN.counts.truth)}+ Truth আর ${bn(window.GEN.counts.dare)}+ Dare কম্বিনেশন), আর চাইলে Custom লিখে নিজের মতো প্রশ্ন/ডেয়ারও দেওয়া যায়।`;
   function setBadge() {
-    $("mode-badge").textContent = ONLINE ? "🌐 অনলাইন মোড (PeerJS)" : "📱 লোকাল মোড (একই ফোনে পালা করে খেলো)";
+    $("mode-badge").textContent = ONLINE ? "🌐 অনলাইন মোড (Firebase)" : "📱 লোকাল মোড (একই ফোনে পালা করে খেলো)";
     $("mode-badge").className = "badge " + (ONLINE ? "online" : "local");
   }
   setBadge();
@@ -26,23 +33,21 @@
   $("mood-row").addEventListener("click", (e) => {
     const b = e.target.closest("[data-mood]"); if (!b) return;
     mood = b.dataset.mood;
-    document.querySelectorAll(".mood").forEach((m) => m.classList.toggle("active", m.dataset.mood === mood));
+    document.querySelectorAll("#mood-row .mood").forEach((m) => m.classList.toggle("active", m.dataset.mood === mood));
   });
-
-  // ---------- state ----------
-  let code = null;
-  let R = null;               // room state (authoritative on host; snapshot on guests)
-  let peer = null;
-  let isHost = false;
-  let hostConn = null;        // guest -> host connection
-  const guestConns = {};      // host: pid -> conn
-
   let roomSize = 6;
   $("size-row").addEventListener("click", (e) => {
     const b = e.target.closest("[data-size]"); if (!b) return;
     roomSize = parseInt(b.dataset.size, 10) || 6;
     document.querySelectorAll("#size-row .mood").forEach((m) => m.classList.toggle("active", m.dataset.size === b.dataset.size));
   });
+
+  // ---------- state ----------
+  let code = null;
+  let R = null;
+  let roomRef = null;
+  let subscribed = false;
+
   function newCode() {
     const A = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
     let s = ""; for (let i = 0; i < 6; i++) s += A[Math.floor(Math.random() * A.length)];
@@ -53,7 +58,7 @@
       host: hostPid, mood: md, status: "lobby", max: max || MAX_PLAYERS,
       players: { [hostPid]: { name: hostName, score: 0 } },
       turnOrder: [hostPid], turn: 0, round: 1, current: null,
-      customs: { truth: [], dare: [] }, lastText: "", winner: null,
+      lastText: "", winner: null,
     };
   }
   function show(screen) {
@@ -75,22 +80,31 @@
   function isMyTurn() { return !ONLINE || currentPid() === me.pid; }
 
   // ---------- sync ----------
-  function sync() { // host only: broadcast snapshot + render
+  function persist() { // write local state to Firebase, then render
     render();
-    if (isHost) {
-      const msg = { t: "state", room: R };
-      for (const pid in guestConns) { const c = guestConns[pid]; if (c && c.open) c.send(msg); }
-    }
+    if (ONLINE && roomRef) roomRef.set(R).catch(() => {});
   }
-  function sendAction(action) { // guest -> host
-    if (hostConn && hostConn.open) hostConn.send({ t: "action", pid: me.pid, action });
+  function subscribe() {
+    if (!roomRef || subscribed) return;
+    subscribed = true;
+    roomRef.on("value", (snap) => {
+      const val = snap.val();
+      if (!val) { // room deleted (host left)
+        if (R) { alert("হোস্ট রুম ছেড়ে দিয়েছে, খেলা শেষ।"); }
+        cleanup(false);
+        show("home");
+        return;
+      }
+      R = val;
+      render();
+      if (R.status === "playing") show("game");
+      else if (R.status === "finished") show("winner");
+      else show("lobby");
+    });
   }
-  function act(action) { // unified: host applies, guest forwards
-    if (!ONLINE || isHost) { applyAction(me.pid, action); }
-    else sendAction(action);
-  }
+  function act(action) { applyAction(me.pid, action); }
 
-  // ---------- game logic (runs on host / local) ----------
+  // ---------- game logic ----------
   function drawCard(type) {
     let text = window.GEN[type](R.mood);
     let guard = 0;
@@ -105,37 +119,41 @@
         if (pid === R.host && playersList().length >= 2) R.status = "playing";
         break;
       case "choose":
-        if (pid !== cur || R.current) return;
-        R.current = { type: a.type, text: drawCard(a.type), by: pid, proof: null, swapped: false };
+        if (ONLINE && pid !== cur) return;
+        if (R.current) return;
+        R.current = { type: a.type, text: drawCard(a.type), by: cur, proof: null, swapped: false };
         R.lastText = R.current.text;
         break;
+      case "custom": {
+        if (R.current || !a.text) return;
+        if (ONLINE && pid === cur) return; // অন্যরা কার্ড দেয়
+        R.current = { type: a.type, text: String(a.text).slice(0, 300), by: cur, proof: null, swapped: true, customBy: pid };
+        R.lastText = R.current.text;
+        break;
+      }
       case "swap":
-        if (!R.current || R.current.by !== pid || R.current.swapped) return;
+        if (!R.current || R.current.by !== cur) return;
+        if (ONLINE && pid !== cur) return;
+        if (R.current.swapped) return;
         R.current.text = drawCard(R.current.type);
         R.current.swapped = true; R.lastText = R.current.text;
         break;
       case "proof":
-        if (!R.current || R.current.by !== pid) return;
+        if (!R.current || R.current.by !== cur) return;
+        if (ONLINE && pid !== cur) return;
         R.current.proof = a.data;
         break;
       case "done": case "skip": {
-        if (!R.current || R.current.by !== pid) return;
+        if (!R.current || R.current.by !== cur) return;
+        if (ONLINE && pid !== cur) return;
         const delta = a.kind === "skip" ? -5 : (R.current.type === "truth" ? 10 : 15);
-        const ns = Math.max(0, (R.players[pid].score || 0) + delta);
-        R.players[pid].score = ns;
+        const ns = Math.max(0, (R.players[cur].score || 0) + delta);
+        R.players[cur].score = ns;
         R.current = null;
-        if (ns >= WIN_SCORE) { R.status = "finished"; R.winner = pid; break; }
+        if (ns >= WIN_SCORE) { R.status = "finished"; R.winner = cur; break; }
         const len = playersList().length;
         R.turn = (R.turn + 1) % len;
         if (R.turn === 0) R.round = (R.round || 1) + 1;
-        break;
-      }
-      case "custom": {
-        if (R.current || !a.text) return;
-        const giverOk = ONLINE ? pid !== cur : true; // অন্যরা কার্ড দেয়; লোকালে যে কেউ
-        if (!giverOk) return;
-        R.current = { type: a.type, text: String(a.text).slice(0, 300), by: cur, proof: null, swapped: true, customBy: pid };
-        R.lastText = R.current.text;
         break;
       }
       case "again":
@@ -144,80 +162,52 @@
         R.status = "playing"; R.winner = null; R.turn = 0; R.round = 1; R.current = null;
         break;
     }
-    sync();
+    persist();
   }
 
-  // ---------- PeerJS ----------
-  function makePeer(id) {
-    return new Peer(id, { debug: 0 });
-  }
-  function wireHostConn(conn, pidHint) {
-    conn.on("data", (msg) => {
-      if (!msg || !msg.t) return;
-      if (msg.t === "join") {
-        const pid = msg.pid;
-        if (R.players[pid]) { guestConns[pid] = conn; conn.send({ t: "state", room: R }); return; }
-        if (playersList().length >= (R.max || MAX_PLAYERS)) { conn.send({ t: "full" }); return; }
-        R.players[pid] = { name: String(msg.name || "খেলোয়াড়").slice(0, 20), score: 0 };
-        R.turnOrder.push(pid);
-        guestConns[pid] = conn;
-        sync();
-      } else if (msg.t === "action") {
-        applyAction(msg.pid, msg.action);
-      } else if (msg.t === "leave") {
-        const pid = msg.pid;
-        delete R.players[pid];
-        R.turnOrder = R.turnOrder.filter((p) => p !== pid);
-        delete guestConns[pid];
-        if (R.current && R.current.by === pid) R.current = null;
-        if (R.turn >= playersList().length) R.turn = 0;
-        sync();
-      }
-    });
-    conn.on("close", () => { /* guest may rejoin with same pid */ });
-  }
-
-  $("btn-create").addEventListener("click", () => {
+  // ---------- create / join ----------
+  $("btn-create").addEventListener("click", async () => {
     const name = myName(); if (!name) return;
     $("home-error").textContent = "";
     code = newCode();
-    isHost = true;
     R = blankRoom(me.pid, name, mood, roomSize);
+    if (ONLINE) {
+      roomRef = db.ref("rooms/" + code);
+      try {
+        await roomRef.set(R);
+        subscribe();
+      } catch (e) { $("home-error").textContent = "সার্ভারে রুম খোলা যায়নি, নেট চেক করে আবার চেষ্টা করো।"; return; }
+    }
     show("lobby"); render();
-    try {
-      peer = makePeer("todgame-" + code);
-      peer.on("open", () => { ONLINE = true; setBadge(); render(); });
-      peer.on("connection", (conn) => wireHostConn(conn));
-      peer.on("error", (err) => {
-        if (err.type === "unavailable-id") { $("lobby-error").textContent = "কোডটা অন্য কেউ ব্যবহার করছে, রুম ছেড়ে আবার খোলো।"; }
-      });
-    } catch (e) { /* stays in local mode */ }
   });
 
-  $("btn-join").addEventListener("click", () => {
+  $("btn-join").addEventListener("click", async () => {
     const name = myName(); if (!name) return;
     const c = $("inp-code").value.trim().toUpperCase();
+    if (!ONLINE) { $("home-error").textContent = "এখন লোকাল মোড চলছে, অনলাইন রুমে ঢুকতে Firebase config লাগবে।"; return; }
     if (c.length !== 6) { $("home-error").textContent = "৬ অক্ষরের রুম কোড দাও।"; return; }
     $("home-error").textContent = "রুমে ঢোকার চেষ্টা চলছে...";
-    code = c; isHost = false;
+    code = c;
+    roomRef = db.ref("rooms/" + code);
     try {
-      peer = makePeer("todgame-" + me.pid);
-      peer.on("open", () => {
-        ONLINE = true; setBadge();
-        hostConn = peer.connect("todgame-" + code, { reliable: true });
-        hostConn.on("open", () => hostConn.send({ t: "join", pid: me.pid, name }));
-        hostConn.on("data", (msg) => {
-          if (!msg) return;
-          if (msg.t === "state") { R = msg.room; render(); show(R.status === "playing" || R.status === "finished" ? (R.status === "finished" ? "winner" : "game") : "lobby"); }
-          if (msg.t === "full") { $("home-error").textContent = "রুম ভর্তি হয়ে গেছে (হোস্ট যতজনের সিলেক্ট করেছে ততজনই হয়ে গেছে)।"; show("home"); }
-        });
-        hostConn.on("close", () => { alert("হোস্ট রুম ছেড়ে দিয়েছে, খেলা শেষ।"); leave(false); });
+      const res = await roomRef.transaction((cur) => {
+        if (!cur) return cur; // room nai -> abort (undefined return would delete; null check below)
+        if (cur.players && cur.players[me.pid]) return cur; // rejoin
+        const count = cur.turnOrder ? cur.turnOrder.length : 0;
+        if (count >= (cur.max || MAX_PLAYERS)) return; // abort: full
+        cur.players = cur.players || {};
+        cur.players[me.pid] = { name: name.slice(0, 20), score: 0 };
+        cur.turnOrder = cur.turnOrder || [];
+        cur.turnOrder.push(me.pid);
+        return cur;
       });
-      peer.on("error", (err) => {
-        if (err.type === "peer-unavailable") { $("home-error").textContent = "এই কোডে কোনো রুম পাওয়া যায়নি (হোস্ট অনলাইনে আছে তো?)।"; }
-        else if ($("screen-home").classList.contains("active")) { $("home-error").textContent = "কানেকশনে সমস্যা, আবার চেষ্টা করো।"; }
-      });
-    } catch (e) { $("home-error").textContent = "অনলাইন মোড চালু হয়নি।"; }
+      if (!res.committed || !res.snapshot.val()) { $("home-error").textContent = "এই কোডে কোনো রুম পাওয়া যায়নি।"; roomRef = null; return; }
+      const val = res.snapshot.val();
+      if (!(val.players && val.players[me.pid])) { $("home-error").textContent = "রুম ভর্তি হয়ে গেছে (হোস্ট যতজন সিলেক্ট করেছে ততজনই হয়ে গেছে)।"; roomRef = null; return; }
+      R = val;
+      subscribe();
+      show("lobby"); render();
+    } catch (e) { $("home-error").textContent = "কানেকশনে সমস্যা, আবার চেষ্টা করো।"; }
   });
 
   // ---------- UI events ----------
@@ -274,15 +264,20 @@
     $("local-name").value = ""; render();
   });
 
-  function leave(notify) {
-    if (ONLINE && !isHost && hostConn && notify !== false) { try { hostConn.send({ t: "leave", pid: me.pid }); } catch (e) {} }
-    if (peer) { try { peer.destroy(); } catch (e) {} peer = null; }
-    ONLINE = false; isHost = false; hostConn = null; R = null; code = null;
-    setBadge(); show("home");
+  function cleanup(deleteRoom) {
+    if (roomRef) {
+      try { roomRef.off(); } catch (e) {}
+      if (ONLINE && deleteRoom) {
+        if (R && R.host === me.pid) roomRef.remove().catch(() => {});
+        else roomRef.child("players/" + me.pid).remove().catch(() => {});
+      }
+    }
+    roomRef = null; subscribed = false; R = null; code = null;
   }
-  $("btn-leave-lobby").addEventListener("click", () => leave(true));
-  $("btn-leave-game").addEventListener("click", () => leave(true));
-  $("btn-home").addEventListener("click", () => leave(true));
+  function leave() { cleanup(true); show("home"); }
+  $("btn-leave-lobby").addEventListener("click", leave);
+  $("btn-leave-game").addEventListener("click", leave);
+  $("btn-home").addEventListener("click", leave);
 
   // ---------- render ----------
   function escapeHtml(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
